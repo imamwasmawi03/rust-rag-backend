@@ -1,0 +1,77 @@
+
+name: rag-engine
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: rag_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-rag_db}
+    volumes:
+      - rag_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag} -d ${POSTGRES_DB:-rag_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: rag_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - rag_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    profiles: ["cache"]
+
+  migrate:
+    build: .
+    image: rag-engine-api:latest
+    container_name: rag_migrate
+    restart: "no"
+    env_file:
+      - .env.production
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag_dev_password}@db:5432/${POSTGRES_DB:-rag_db}
+    command: ["/app/migrate", "up"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build: .
+    image: rag-engine-api:latest
+    container_name: rag_app
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag_dev_password}@db:5432/${POSTGRES_DB:-rag_db}
+      STORAGE_DIR: /app/storage
+    ports:
+      - "${APP_PORT:-3040}:3040"
+    volumes:
+      - rag_storage:/app/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3040/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  rag_pg_data:
+  rag_redis_data:
+  rag_storage:
