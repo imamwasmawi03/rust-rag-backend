@@ -1,0 +1,257 @@
+name: Deploy Production
+
+# CI/CD untuk rust-rag-backend:
+#   1. quality  : cargo fmt / clippy / build / test (PostgreSQL + pgvector)
+#   2. image    : build & push image ke GitHub Container Registry (GHCR)
+#   3. deploy   : SSH ke server produksi -> pull image -> migrate -> restart app -> health check
+#
+# Domain produksi: https://api-rag.trixora.id
+#
+# Repository Variables (Settings > Variables):
+#   PRODUCTION_PATH     - folder project di server (default: /opt/rust-rag-backend)
+#   PRODUCTION_URL      - URL publik aplikasi (default: https://api-rag.trixora.id)
+#   PRODUCTION_SSH_PORT - port SSH server (default: 22)
+#
+# Repository Secrets (Settings > Secrets):
+#   PRODUCTION_HOST, PRODUCTION_USER, PRODUCTION_SSH_KEY
+#   GHCR_USERNAME, GHCR_TOKEN (opsional; dibutuhkan bila server harus login ke GHCR)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  # Direktori project di server produksi (berisi docker-compose.yml + .env.production).
+  DEPLOY_PATH: ${{ vars.PRODUCTION_PATH || '/opt/rust-rag-backend' }}
+  # Domain publik produksi (dipakai untuk tampilan environment & health check).
+  PRODUCTION_URL: ${{ vars.PRODUCTION_URL || 'https://api-rag.trixora.id' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. CI: format, lint, build, dan test
+  # ---------------------------------------------------------------------------
+  quality:
+    name: CI - Quality & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: rag
+          POSTGRES_PASSWORD: rag_ci_password
+          POSTGRES_DB: rag_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rag -d rag_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://rag:rag_ci_password@127.0.0.1:5432/rag_db
+      RAG_TEST_DATABASE_URL: postgres://rag:rag_ci_password@127.0.0.1:5432/rag_db
+      JWT_SECRET: ci-secret-0123456789abcdef0123456789abcdef
+      APP_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      APP_ENV: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace --locked
+
+      - name: Run migrations (test DB)
+        run: cargo run -p migration --locked -- up
+
+      - name: Run tests
+        run: cargo test --workspace --locked -- --nocapture
+
+  # ---------------------------------------------------------------------------
+  # 2. Build & push Docker image ke GHCR
+  # ---------------------------------------------------------------------------
+  build-image:
+    name: Build & Push Image
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---------------------------------------------------------------------------
+  # 3. Deploy ke server produksi via SSH
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy Production
+    needs: [quality, build-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ env.PRODUCTION_URL }}
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          REGISTRY_USER: ${{ secrets.GHCR_USERNAME }}
+          ACTOR: ${{ github.actor }}
+          PUBLIC_URL: ${{ env.PRODUCTION_URL }}
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          port: ${{ vars.PRODUCTION_SSH_PORT || 22 }}
+          command_timeout: 15m
+          script_stop: true
+          envs: IMAGE_DIGEST,REGISTRY_TOKEN,REGISTRY_USER,ACTOR,DEPLOY_PATH,REGISTRY,IMAGE_NAME,PUBLIC_URL
+          script: |
+            set -euo pipefail
+            cd "$DEPLOY_PATH"
+
+            COMPOSE_FILE="docker-compose.prod.yml"
+            if [ ! -f "$COMPOSE_FILE" ]; then
+              echo "File $COMPOSE_FILE tidak ditemukan di $DEPLOY_PATH" >&2
+              exit 1
+            fi
+            if [ ! -f .env.production ]; then
+              echo "File .env.production tidak ditemukan di $DEPLOY_PATH" >&2
+              exit 1
+            fi
+
+            IMAGE="${REGISTRY}/${IMAGE_NAME}"
+            if [ -n "${IMAGE_DIGEST:-}" ]; then
+              IMAGE="${IMAGE}@${IMAGE_DIGEST}"
+            fi
+
+            # Muat .env.production agar kredensial DB & APP_PORT sama dengan docker compose.
+            set -a
+            . ./.env.production
+            set +a
+            APP_PORT="${APP_PORT:-3040}"
+
+            # Default kredensial DB untuk compose (dipakai migrate saat run --rm).
+            export POSTGRES_USER="${POSTGRES_USER:-rag}"
+            export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD kosong di .env.production}"
+            export POSTGRES_DB="${POSTGRES_DB:-rag_db}"
+            export APP_PORT
+
+            echo "==> Pastikan database berjalan"
+            docker compose -f "$COMPOSE_FILE" up -d db
+
+            if [ -n "${REGISTRY_TOKEN:-}" ]; then
+              echo "==> Login ke registry"
+              echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "${REGISTRY_USER:-$ACTOR}" --password-stdin
+            fi
+
+            echo "==> Pull image: $IMAGE"
+            docker pull "$IMAGE"
+            export RAG_IMAGE="$IMAGE"
+
+            echo "==> Jalankan migrasi database"
+            docker compose -f "$COMPOSE_FILE" run --rm migrate
+
+            echo "==> Deploy aplikasi"
+            docker compose -f "$COMPOSE_FILE" up -d --no-deps --remove-orphans app
+
+            echo "==> Menunggu health check"
+            HEALTH_URL="http://127.0.0.1:${APP_PORT}/health"
+            PUBLIC_HEALTH_URL="${PUBLIC_URL%/}/health"
+            ok=0
+            for i in $(seq 1 30); do
+              if curl -fsS --max-time 5 "$HEALTH_URL" | grep -q '"status":"ok"'; then
+                ok=1
+                break
+              fi
+              sleep 3
+            done
+
+            if [ "$ok" -ne 1 ]; then
+              echo "Health check lokal gagal, menampilkan log terakhir:" >&2
+              docker compose -f "$COMPOSE_FILE" logs --tail=100 app >&2
+              exit 1
+            fi
+            echo "Health check lokal OK (http://127.0.0.1:${APP_PORT}/health)"
+
+            echo "==> Verifikasi domain publik: $PUBLIC_HEALTH_URL"
+            public_ok=0
+            for i in $(seq 1 10); do
+              if curl -fsS --max-time 5 "$PUBLIC_HEALTH_URL" | grep -q '"status":"ok"'; then
+                public_ok=1
+                break
+              fi
+              sleep 3
+            done
+            if [ "$public_ok" -ne 1 ]; then
+              echo "Health check publik gagal: $PUBLIC_HEALTH_URL (cek DNS/reverse proxy TLS)" >&2
+              exit 1
+            fi
+            echo "Health check publik OK"
+
+            docker image prune -f >/dev/null 2>&1 || true

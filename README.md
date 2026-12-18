@@ -1854,7 +1854,24 @@ Tag OpenAPI:
 
 ## 24. Deployment Produksi
 
-Ringkasan langkah:
+Panduan lengkap CI/CD ke VPS ada di [`DEPLOYMENT.md`](DEPLOYMENT.md)
+(target: `https://api-rag.trixora.id`). Ringkasnya:
+
+- Pipeline: `.github/workflows/deploy.yml` (CI → build image GHCR → deploy SSH).
+- Compose produksi: `docker-compose.prod.yml` (image dari GHCR, DB tanpa port publik).
+- Reverse proxy + TLS: `deploy/nginx/api-rag.trixora.id.conf`.
+- Bootstrap server: `deploy/setup-vps.sh`.
+- Template environment: `.env.production.example`.
+
+Deploy otomatis berjalan saat push ke `main`:
+
+```text
+quality (fmt, clippy, build, test, migration)
+  └─ build-image (GHCR: sha-<commit>, main, latest)
+       └─ deploy (pull digest → migrate → up app → health check lokal + publik)
+```
+
+Ringkasan langkah manual:
 
 1. Siapkan PostgreSQL dengan ekstensi `pgvector`.
 2. Set `.env.production`:

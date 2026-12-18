@@ -1,0 +1,126 @@
+# Docker Compose khusus PRODUCTION.
+#
+# Berbeda dengan docker-compose.yml (dev):
+#   - Tidak ada `build:`; image diambil dari GHCR (digest pinned oleh CI).
+#   - Port database tidak dipublikasikan (hanya network internal).
+#   - app hanya bind ke 127.0.0.1 agar diakses lewat reverse proxy (TLS).
+#   - Log dibatasi agar disk tidak penuh.
+#
+# Pemakaian di server:
+#   export RAG_IMAGE="ghcr.io/<owner>/rust-rag-backend@sha256:..."
+#   docker compose -f docker-compose.prod.yml run --rm migrate
+#   docker compose -f docker-compose.prod.yml up -d app
+
+name: rag-engine
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: rag_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi di .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-rag_db}
+    volumes:
+      - rag_pg_data:/var/lib/postgresql/data
+    # SENGAJA tanpa `ports`: hanya terjangkau dari network compose.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag} -d ${POSTGRES_DB:-rag_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [rag_net]
+
+  redis:
+    image: redis:7-alpine
+    container_name: rag_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - rag_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [rag_net]
+    profiles: ["cache"]
+
+  migrate:
+    image: ${RAG_IMAGE:-rag-engine-api:latest}
+    pull_policy: missing
+    container_name: rag_migrate
+    restart: "no"
+    env_file:
+      - .env.production
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-rag_db}
+    command: ["/app/migrate", "up"]
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [rag_net]
+
+  app:
+    image: ${RAG_IMAGE:-rag-engine-api:latest}
+    pull_policy: missing
+    container_name: rag_app
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: 3040
+      DATABASE_URL: postgres://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-rag_db}
+      STORAGE_DIR: /app/storage
+      REDIS_URL: ${REDIS_URL:-}
+    ports:
+      # Hanya loopback -> wajib lewat reverse proxy (Nginx/Caddy) untuk TLS.
+      - "127.0.0.1:${APP_PORT:-3040}:3040"
+    volumes:
+      - rag_storage:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3040/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks: [rag_net]
+
+volumes:
+  rag_pg_data:
+  rag_redis_data:
+  rag_storage:
+
+networks:
+  rag_net:
+    driver: bridge
