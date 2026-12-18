@@ -169,7 +169,6 @@ jobs:
           key: ${{ secrets.PRODUCTION_SSH_KEY }}
           port: ${{ vars.PRODUCTION_SSH_PORT || 22 }}
           command_timeout: 15m
-          script_stop: true
           envs: IMAGE_DIGEST,REGISTRY_TOKEN,REGISTRY_USER,ACTOR,DEPLOY_PATH,REGISTRY,IMAGE_NAME,PUBLIC_URL
           script: |
             set -euo pipefail
