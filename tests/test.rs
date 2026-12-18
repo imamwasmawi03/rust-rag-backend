@@ -1604,7 +1604,7 @@ async fn chat_generation_citations_history_and_usage() {
     let received = server.received_requests().await.unwrap_or_default();
     let chats: Vec<Value> = received
         .iter()
-        .filter(|r| r.url.path() == "/api/chat")
+        .filter(|r| r.url.path() == "/v1/chat/completions")
         .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap_or(Value::Null))
         .collect();
     assert_eq!(chats.len(), 2, "dua panggilan LLM");
@@ -1633,7 +1633,7 @@ async fn chat_generation_citations_history_and_usage() {
     assert!(last_user.contains("Apakah ada garansi?"));
     // max_tokens request pertama (256) diteruskan; request kedua memakai
     // default config max_output_tokens.
-    assert_eq!(chats[0]["options"]["num_predict"], 256);
+    assert_eq!(chats[0]["max_tokens"], 256);
 
     // ---- Persistensi: 4 pesan (user/assistant x2), sitasi tersimpan.
     let (messages, total) = rag_api::repositories::rag_conversation_repository::RagConversationRepository::get_messages(
@@ -1735,7 +1735,7 @@ async fn chat_injection_in_document_is_treated_as_untrusted_data() {
     let received = server.received_requests().await.unwrap_or_default();
     let chat_body: Value = received
         .iter()
-        .find(|r| r.url.path() == "/api/chat")
+        .find(|r| r.url.path() == "/v1/chat/completions")
         .map(|r| serde_json::from_slice(&r.body).unwrap_or(Value::Null))
         .expect("llm request");
     let messages = chat_body["messages"].as_array().unwrap();
@@ -2497,7 +2497,7 @@ async fn http_fixture() -> Option<(axum::Router, AppState, String, String, MockS
     // SUPER_ADMIN: buat user role SUPER_ADMIN lalu login.
     let admin_email = format!("http_admin_{run}@test.local");
     let hash = rag_api::helpers::password::hash_password("Password123!").unwrap();
-    let admin = rag_api::repositories::user_repository::UserRepository::create(
+    let _admin = rag_api::repositories::user_repository::UserRepository::create(
         &state.db,
         "HTTP Super Admin",
         &admin_email,
@@ -2508,9 +2508,10 @@ async fn http_fixture() -> Option<(axum::Router, AppState, String, String, MockS
     .expect("insert super admin");
     let admin_token = login_http(&app, &admin_email).await;
 
-    // Tenant baru tidak otomatis punya provider; buat provider default
-    // eksplisit lewat service untuk OWNER dan SUPER_ADMIN agar skenario HTTP
-    // dapat memakai wiremock.
+    // Tenant tidak otomatis punya provider dari environment. Untuk skenario
+    // HTTP, OWNER dan SUPER_ADMIN dibuatkan provider default (embedding + LLM)
+    // lewat API `/api/web/rag/providers` — bukan lewat service langsung — agar
+    // alur provider otomatis teruji dan tenant tetap terisolasi.
     let owner_id = rag_api::repositories::user_repository::UserRepository::find_by_email(
         &state.db,
         &owner_email,
@@ -2519,15 +2520,47 @@ async fn http_fixture() -> Option<(axum::Router, AppState, String, String, MockS
     .expect("cari owner")
     .expect("owner ada")
     .id;
-    for tenant_id in [owner_id, admin.id] {
-        let user = rag_api::auth::AuthUser {
-            id: tenant_id,
-            email: format!("tenant_{tenant_id}@test.local"),
-            full_name: "Test Tenant".to_string(),
-            role: "OWNER".to_string(),
-        };
-        create_llm_provider(&state, &user, &server.uri()).await;
-        create_embedding_provider(&state, &user, &server.uri()).await;
+    let _ = owner_id;
+    for token in [&owner_token, &admin_token] {
+        let (status, value, _) = call(
+            &app,
+            Method::POST,
+            "/api/web/rag/providers",
+            Some(token),
+            Some(json!({
+                "kind": "embedding",
+                "provider": "openai_compatible",
+                "label": "Test Embedding",
+                "base_url": format!("{}/v1", server.uri()),
+                "api_key": "sk-test-12345678",
+                "model": "test-embed",
+                "dimensions": supported_dim(),
+                "is_default": true
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "seed embedding provider: {value}"
+        );
+        let (status, value, _) = call(
+            &app,
+            Method::POST,
+            "/api/web/rag/providers",
+            Some(token),
+            Some(json!({
+                "kind": "llm",
+                "provider": "openai_compatible",
+                "label": "Test LLM",
+                "base_url": format!("{}/v1", server.uri()),
+                "api_key": "sk-test-12345678",
+                "model": "test-llm",
+                "is_default": true
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "seed llm provider: {value}");
     }
 
     Some((app, state, owner_token, admin_token, server))
@@ -2538,7 +2571,6 @@ async fn http_private_endpoints_require_token_and_owner_super_admin_smoke() {
     let Some((app, _state, owner_token, admin_token, server)) = http_fixture().await else {
         return;
     };
-    let _ = &server;
     let some_id = Uuid::new_v4();
 
     // ---- Skenario 1: semua endpoint privat -> 401 tanpa token.
@@ -2617,7 +2649,32 @@ async fn http_private_endpoints_require_token_and_owner_super_admin_smoke() {
         assert_eq!(status, StatusCode::CREATED);
         let collection_id = extract_id(&collection);
 
-        // Provider LLM + health + test.
+        // Provider bawaan `http_fixture` dihapus dulu (di dalam loop), lalu
+        // dibuat ulang lewat POST /providers agar alur create HTTP teruji.
+        let (status, existing, _) = call(
+            &app,
+            Method::GET,
+            "/api/web/rag/providers",
+            Some(token),
+            None,
+        )
+        .await;
+        assert!(status.is_success(), "{label} list providers");
+        if let Some(items) = existing["data"].as_array() {
+            for item in items {
+                if item["kind"] == "llm" || item["kind"] == "embedding" {
+                    let (status, value, _) = call(
+                        &app,
+                        Method::DELETE,
+                        &format!("/api/web/rag/providers/{}", item["id"].as_str().unwrap()),
+                        Some(token),
+                        None,
+                    )
+                    .await;
+                    assert!(status.is_success(), "{label} delete provider: {value}");
+                }
+            }
+        }
         let (status, provider) = call_success(
             &app,
             Method::POST,
@@ -2636,6 +2693,24 @@ async fn http_private_endpoints_require_token_and_owner_super_admin_smoke() {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{label}: {provider}");
         let provider_id = extract_id(&provider);
+        let (status, _) = call_success(
+            &app,
+            Method::POST,
+            "/api/web/rag/providers",
+            token,
+            Some(json!({
+                "kind": "embedding",
+                "provider": "openai_compatible",
+                "label": format!("smoke-embed-{label}"),
+                "base_url": format!("{}/v1", server.uri()),
+                "api_key": "sk-test-12345678",
+                "model": "test-embed",
+                "dimensions": supported_dim(),
+                "is_default": true
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{label}: embedding provider");
 
         let (status, health) = call_success(
             &app,
@@ -2878,7 +2953,7 @@ async fn http_collection_crud_pagination_invalid_update_delete() {
 
 #[tokio::test]
 async fn http_document_upload_invalid_detail_reindex_delete() {
-    let Some((app, state, token, _admin, server)) = http_fixture().await else {
+    let Some((app, _state, token, _admin, _server)) = http_fixture().await else {
         return;
     };
     let run = unique_suffix();
@@ -2907,13 +2982,7 @@ async fn http_document_upload_invalid_detail_reindex_delete() {
     )
     .await;
     let collection_id = extract_id(&collection);
-    // Provider LLM default utk chat nanti.
-    let _ = create_llm_provider(
-        &state,
-        &owner_user_for_http(&state, &collection_id).await,
-        &server.uri(),
-    )
-    .await;
+    // Provider LLM default untuk chat nanti sudah dibuat oleh `http_fixture`.
 
     // ---- Skenario 10: upload dokumen valid (multipart) -> 201.
     let content = format!(
@@ -3122,6 +3191,26 @@ async fn http_search_chat_conversation_isolation_provider_authz_and_limits() {
         );
     }
 
+    // Provider default sudah dibuat oleh `http_fixture`. Hapus dulu agar
+    // POST /providers di bawah bisa membuat config identik (tidak 409).
+    let (status, list) =
+        call_success(&app, Method::GET, "/api/web/rag/providers", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    if let Some(items) = list["data"].as_array() {
+        for item in items {
+            if item["kind"] == "llm" {
+                let (status, value, _) = call(
+                    &app,
+                    Method::DELETE,
+                    &format!("/api/web/rag/providers/{}", item["id"].as_str().unwrap()),
+                    Some(&token),
+                    None,
+                )
+                .await;
+                assert!(status.is_success(), "delete llm provider: {value}");
+            }
+        }
+    }
     // Provider valid (LLM default + embedding).
     let (status, provider) = call_success(
         &app,
