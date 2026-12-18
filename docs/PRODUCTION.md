@@ -93,7 +93,10 @@ Migrasi bersifat idempotent (SeaORM `Migrator::up`).
   volume persisten untuk file asli dokumen yang diunggah.
 - Di produksi mount volume (`rag_storage` atau bind mount/object storage
   via reverse proxy host). Jangan gunakan filesystem ephemeral container.
-- Struktur: `tenants/<owner_id>/<collection_id>/<document_id>.<ext>`.
+- Struktur: file disimpan di `STORAGE_DIR` dengan nama acak UUID dari
+  helper upload terpusat (`src/helpers/upload.rs`, mis. `<uuid>.<ext>`).
+  Kolom `rag_documents.storage_path` menyimpan nama file tersebut; worker
+  dan proses hapus dokumen me-resolve-nya lewat helper yang sama.
   File dihapus saat dokumen dihapus (best-effort).
 
 ## 6. Provider AI

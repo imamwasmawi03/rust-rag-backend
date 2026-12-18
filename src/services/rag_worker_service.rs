@@ -11,7 +11,6 @@
 //! (provider down, timeout, database) di-retry dengan backoff eksponensial
 //! sampai `max_attempts`, lalu status dokumen `failed`.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -592,7 +591,11 @@ async fn extract_document(
     let storage_path = document.storage_path.as_deref().ok_or_else(|| {
         PipelineError::Fatal("File dokumen tidak ditemukan di storage".to_string())
     })?;
-    let path = PathBuf::from(storage_path);
+    let path =
+        crate::helpers::upload::resolve_document_path(&state.config.storage_dir, storage_path)
+            .map_err(|_| {
+                PipelineError::Fatal("File dokumen tidak dapat diakses di storage".to_string())
+            })?;
     if !path.is_file() {
         return Err(PipelineError::Fatal(
             "File dokumen tidak ditemukan di storage".to_string(),

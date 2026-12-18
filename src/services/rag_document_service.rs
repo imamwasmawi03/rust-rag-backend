@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use validator::Validate;
@@ -8,6 +6,7 @@ use crate::auth::AuthUser;
 use crate::dtos::dto_app_state::AppState;
 use crate::dtos::dto_common::{validation_message, PaginationMeta};
 use crate::dtos::dto_rag::{IngestRagUrlDto, RagDocumentOutput, UploadRagDocumentDto};
+use crate::helpers::upload::{process_upload_with, UploadError, UploadPolicy};
 use crate::repositories::rag_collection_repository::RagCollectionRepository;
 use crate::repositories::rag_document_repository::{NewDocument, RagDocumentRepository};
 use crate::repositories::rag_job_repository::RagJobRepository;
@@ -133,6 +132,15 @@ pub fn checksum_sha256(bytes: &[u8]) -> String {
     hex::encode(digest)
 }
 
+/// Petakan error helper upload ke ServiceError. Status dari helper
+/// dipertahankan (400/413/415/500), pesan internal tidak pernah dibocorkan.
+fn upload_error_to_service(err: UploadError) -> ServiceError {
+    match err.status() {
+        400 | 413 | 415 | 422 => ServiceError::Validation(err.to_string()),
+        _ => ServiceError::internal(err.to_string()),
+    }
+}
+
 impl RagDocumentService {
     /// Simpan dokumen unggahan dan antrekan job indexing.
     ///
@@ -154,18 +162,6 @@ impl RagDocumentService {
         validate_mime(&uploaded.extension, content_type)?;
         validate_magic_bytes(&uploaded.extension, bytes)?;
 
-        if bytes.is_empty() {
-            return Err(ServiceError::Validation(
-                "File kosong tidak dapat diunggah".to_string(),
-            ));
-        }
-        if bytes.len() > state.config.upload_max_bytes {
-            return Err(ServiceError::Validation(format!(
-                "Ukuran file melebihi batas maksimum ({} byte)",
-                state.config.upload_max_bytes
-            )));
-        }
-
         let dto = UploadRagDocumentDto {
             collection_id: Some(collection_id),
             title: None,
@@ -174,24 +170,6 @@ impl RagDocumentService {
             .map_err(|err| ServiceError::Validation(validation_message(&err)))?;
 
         let collection = Self::require_collection(state, owner_id, collection_id).await?;
-
-        let checksum = checksum_sha256(bytes);
-
-        // Simpan file asli ke storage/tenants/<owner>/<collection>/<doc_id><ext>.
-        let doc_id = Uuid::new_v4();
-        let relative_path = format!(
-            "{}/{}/{}/{}.{}",
-            "tenants", owner_id, collection_id, doc_id, uploaded.extension
-        );
-        let storage_path = state.config.storage_dir.join(&relative_path);
-        if let Some(parent) = storage_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|err| ServiceError::internal(format!("storage mkdir: {err}")))?;
-        }
-        tokio::fs::write(&storage_path, bytes)
-            .await
-            .map_err(|err| ServiceError::internal(format!("storage write: {err}")))?;
 
         let doc_title = title
             .map(|value| value.trim().to_string())
@@ -203,6 +181,26 @@ impl RagDocumentService {
             ));
         }
 
+        let checksum = checksum_sha256(bytes);
+
+        // Semua upload dokumen melewati helper terpusat `helpers::upload`
+        // (validasi ekstensi/MIME/magic bytes/ukuran + penulisan file aman).
+        let policy = UploadPolicy::document(state.config.upload_max_bytes);
+        let stored_name = process_upload_with(
+            bytes::Bytes::copy_from_slice(bytes),
+            filename.to_string(),
+            content_type.unwrap_or("").to_string(),
+            &policy,
+        )
+        .await
+        .map_err(upload_error_to_service)?;
+
+        let storage_path =
+            crate::helpers::upload::resolve_document_path(&state.config.storage_dir, &stored_name)
+                .map_err(upload_error_to_service)?
+                .to_string_lossy()
+                .to_string();
+
         let created =
             RagDocumentRepository::create_document(
                 &state.db,
@@ -213,7 +211,7 @@ impl RagDocumentService {
                     source_type: "file".to_string(),
                     source_url: None,
                     original_filename: Some(uploaded.filename.clone()),
-                    storage_path: Some(storage_path.to_string_lossy().to_string()),
+                    storage_path: Some(storage_path.clone()),
                     mime_type: Some(content_type.map(|value| value.to_string()).unwrap_or_else(
                         || {
                             mime_guess::from_path(&storage_path)
@@ -459,10 +457,16 @@ impl RagDocumentService {
 
         // Hapus file asli bila ada (best-effort; error tidak menggagalkan API).
         if let Some(path) = document.storage_path.as_deref() {
-            let path = PathBuf::from(path);
-            if let Err(err) = tokio::fs::remove_file(&path).await {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!("[document] gagal menghapus file {}: {err}", path.display());
+            let storage_path =
+                crate::helpers::upload::resolve_document_path(&state.config.storage_dir, path).ok();
+            if let Some(storage_path) = storage_path {
+                if let Err(err) = tokio::fs::remove_file(&storage_path).await {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        tracing::warn!(
+                            "[document] gagal menghapus file {}: {err}",
+                            storage_path.display()
+                        );
+                    }
                 }
             }
         }

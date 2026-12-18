@@ -3178,7 +3178,8 @@ async fn http_search_chat_conversation_isolation_provider_authz_and_limits() {
     // a) tanpa token -> 401 (tercakup di skenario 1, dicek ulang di sini).
     let (status, _, _) = call(&app, Method::GET, "/api/web/rag/providers", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // b) tenant lain tidak bisa melihat/menghapus/menguji provider tenant ini.
+    // c) provider default env milik tenant lain TIDAK boleh menampilkan
+    // provider yang baru dibuat di tenant ini.
     let other_token = register_http(&app, &state, &run, "other").await;
     let (_, other_list) = call_success(
         &app,
@@ -3188,10 +3189,10 @@ async fn http_search_chat_conversation_isolation_provider_authz_and_limits() {
         None,
     )
     .await;
-    assert!(other_list["data"]
-        .as_array()
-        .map(|a| a.is_empty())
-        .unwrap_or(false));
+    assert!(
+        find_in_list(&other_list, provider_id).is_none(),
+        "provider tenant lain bocor: {other_list}"
+    );
     let (status, _, _) = call(
         &app,
         Method::DELETE,
