@@ -12,7 +12,7 @@ diperlukan untuk CRUD, retrieval, chat, maupun worker).
 | `migrate` | `/app/migrate` (one-shot) | Tidak |
 | `db` | `pgvector/pgvector:pg17` | **Tidak** (hapus mapping port di produksi) |
 | `redis` (profil `cache`) | `redis:7-alpine` | **Tidak** |
-| Ollama / cloud LLM | host internal atau API HTTPS publik | Ollama tidak diekspos publik |
+| Cloud LLM / gateway OpenAI-compatible | API HTTPS publik/internal | Dikonfigurasi per tenant |
 
 Worker indexing berjalan sebagai task latar belakang di proses `rag_api`
 yang sama (`WORKER_ENABLED=true`, `WORKER_INTERVAL_MS=1000`). Tidak ada
@@ -33,10 +33,6 @@ CORS_ALLOWED_ORIGINS=https://app.domainanda.com
 STORAGE_DIR=/app/storage
 RUN_MIGRATIONS_ON_START=false
 RAG_EMBEDDING_ENABLED=true
-OLLAMA_BASE_URL=http://ollama:11434            # atau http://host.docker.internal:11434
-OLLAMA_EMBED_MODEL=nomic-embed-text
-OLLAMA_EMBED_DIMENSIONS=768                    # allowlist: 384/768/1024/1536
-OLLAMA_LLM_MODEL=llama3.1
 ```
 
 Catatan keamanan:
@@ -101,19 +97,18 @@ Migrasi bersifat idempotent (SeaORM `Migrator::up`).
 
 ## 6. Provider AI
 
-Ollama:
-- Jalankan Ollama di host/jaringan internal (`OLLAMA_BASE_URL`), jangan
-  publik ke internet. `ollama pull nomic-embed-text` dan model LLM.
-- Atau konfigurasi per-tenant melalui `POST /api/web/rag/providers`
-  (`kind`: `llm|embedding|reranker`, `provider`: `ollama|openai_compatible`).
+Semua provider AI bersifat **per tenant** dan hanya mendukung
+`openai_compatible`:
+- Konfigurasi melalui `POST /api/web/rag/providers`
+  (`kind`: `llm|embedding|reranker`, `provider`: `openai_compatible`).
   API key disimpan terenkripsi dan tidak pernah dikembalikan di response.
-
-Cloud (OpenAI-compatible):
-- `OPENAI_BASE_URL=https://api.openai.com/v1`, `OPENAI_API_KEY=...`,
-  `OPENAI_EMBED_MODEL`, `OPENAI_EMBED_DIMENSIONS=1536`, `OPENAI_LLM_MODEL`.
+- Tidak ada provider default dari environment; tenant tanpa provider aktif
+  akan mendapat error eksplisit saat chat/embedding.
 - `base_url` untuk provider `openai_compatible` **harus diakhiri `/v1`**
   (prefix versi API). Aplikasi menambahkan `chat/completions`, `embeddings`,
   `models`, dan `rerank` langsung setelah `base_url`.
+- Tidak ada dukungan Ollama (`ollama`/`OLLAMA_*`); migration
+  `m20261216_000015_remove_ollama_providers` membersihkan data Ollama lama.
 - Contoh Sumopod (gateway OpenAI-compatible):
 
   ```json
@@ -132,7 +127,7 @@ Cloud (OpenAI-compatible):
   Lalu cek dengan `POST /api/web/rag/providers/test`
   (`{"provider_config_id": "<id>"}`). Jika Sumopod tidak menyediakan
   endpoint `/embeddings` atau `/models`, gunakan kind `llm` saja dan
-  tetap pakai embedding lain (Ollama/OpenAI) untuk embedding space.
+  gunakan penyedia OpenAI-compatible lain untuk embedding space.
   Pastikan dimensi embedding yang dikembalikan sama dengan `dimensions`
   pada embedding space.
 - Embedding space tidak boleh memakai model/dimensi berbeda dari vektor
@@ -184,9 +179,7 @@ Aplikasi sudah mengirim `Cache-Control: no-cache` dan
 5. Jalankan `migrate` (service one-shot dengan `depends_on` sudah
    terkonfigurasi - `app` menunggu `migrate` selesai sukses).
 6. Health check Coolify: path `/health`, port `3040`.
-7. Ollama: jalankan sebagai resource terpisah (tanpa domain publik)
-   dalam network Coolify yang sama, lalu set `OLLAMA_BASE_URL=http://<service-ollama>:11434`.
-8. Simpan `APP_ENCRYPTION_KEY` dan `JWT_SECRET` di secrets Coolify;
+7. Set `APP_ENCRYPTION_KEY` dan `JWT_SECRET` di secrets Coolify;
    backup keduanya di tempat aman (key hilang = API key provider tidak
    dapat didekripsi).
 
@@ -222,7 +215,7 @@ docker exec -i rag_db pg_restore -U rag -d rag_db --clean --if-exists < rag_db_Y
 
 - [ ] `.env` produksi tidak berisi default dev; `JWT_SECRET` &
       `APP_ENCRYPTION_KEY` acak dan tersimpan aman.
-- [ ] Port `db`/`redis`/Ollama tidak dipublikasikan ke internet.
+- [ ] Port `db`/`redis` tidak dipublikasikan ke internet.
 - [ ] `CORS_ALLOWED_ORIGINS` hanya origin frontend produksi.
 - [ ] Migrasi dijalankan dan `SUPER_ADMIN` seed aman (ganti password).
 - [ ] `RAG_EMBEDDING_ENABLED=true`, model & dimensi embedding konsisten

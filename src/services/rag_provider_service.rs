@@ -17,10 +17,8 @@ use crate::providers::embedding::{build_embedding, build_llm, build_reranker};
 use crate::providers::error::ProviderError;
 use crate::repositories::rag_embedding_space_repository::RagEmbeddingSpaceRepository;
 use crate::repositories::rag_provider_repository::{
-    RagProviderRepository, KIND_EMBEDDING, KIND_LLM, KIND_RERANKER, PROVIDER_OLLAMA,
-    PROVIDER_OPENAI_COMPATIBLE,
+    RagProviderRepository, KIND_EMBEDDING, KIND_LLM, KIND_RERANKER, PROVIDER_OPENAI_COMPATIBLE,
 };
-use crate::repositories::user_repository::UserRepository;
 use crate::services::common::try_audit;
 use crate::services::dimensions::is_supported_dimension;
 use crate::services::error::ServiceError;
@@ -40,12 +38,9 @@ impl RagProviderService {
         }
 
         let provider = dto.provider.trim().to_ascii_lowercase();
-        if !matches!(
-            provider.as_str(),
-            PROVIDER_OLLAMA | PROVIDER_OPENAI_COMPATIBLE
-        ) {
+        if provider != PROVIDER_OPENAI_COMPATIBLE {
             return Err(ServiceError::Validation(
-                "provider harus ollama atau openai_compatible".to_string(),
+                "provider harus openai_compatible".to_string(),
             ));
         }
 
@@ -381,345 +376,44 @@ impl RagProviderService {
         Ok(Self::health_output(&config, healthy, started, message))
     }
 
-    /// Nilai provider default tenant yang diturunkan dari environment.
+    /// Ambil provider config default untuk kind tertentu. Provider selalu
+    /// milik tenant; tidak ada fallback ke environment atau provider global.
     ///
-    /// API key env hanya **disalin** ke config tenant saat bootstrap; setelah
-    /// tersimpan, tenant memakai nilai miliknya sendiri sehingga perubahan env
-    /// berikutnya tidak memengaruhi tenant yang sudah ada.
-    pub fn default_configs_from_env(config: &AppConfig) -> Vec<RagProviderConfigDto> {
-        let openai_key = config
-            .openai_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|key| !key.is_empty());
-        let timeout = config.request_timeout_secs.min(600) as i32;
-        let mut configs = Vec::with_capacity(3);
-
-        if openai_key.is_some() {
-            configs.push(RagProviderConfigDto {
-                kind: KIND_LLM.to_string(),
-                provider: PROVIDER_OPENAI_COMPATIBLE.to_string(),
-                label: Some("Default LLM (auto)".to_string()),
-                base_url: config.openai_base_url.clone(),
-                api_key: openai_key.map(str::to_string),
-                model: config.openai_llm_model.clone(),
-                dimensions: None,
-                timeout_secs: Some(timeout),
-                max_retries: Some(2),
-                is_default: Some(true),
-                is_active: Some(true),
-            });
-            configs.push(RagProviderConfigDto {
-                kind: KIND_EMBEDDING.to_string(),
-                provider: PROVIDER_OPENAI_COMPATIBLE.to_string(),
-                label: Some("Default embedding (auto)".to_string()),
-                base_url: config.openai_base_url.clone(),
-                api_key: openai_key.map(str::to_string),
-                model: config.openai_embed_model.clone(),
-                dimensions: Some(config.openai_embed_dimensions),
-                timeout_secs: Some(timeout),
-                max_retries: Some(2),
-                is_default: Some(true),
-                is_active: Some(true),
-            });
-        } else {
-            configs.push(RagProviderConfigDto {
-                kind: KIND_LLM.to_string(),
-                provider: PROVIDER_OLLAMA.to_string(),
-                label: Some("Default LLM (auto)".to_string()),
-                base_url: config.ollama_base_url.clone(),
-                api_key: None,
-                model: config.ollama_llm_model.clone(),
-                dimensions: None,
-                timeout_secs: Some(timeout),
-                max_retries: Some(2),
-                is_default: Some(true),
-                is_active: Some(true),
-            });
-            configs.push(RagProviderConfigDto {
-                kind: KIND_EMBEDDING.to_string(),
-                provider: PROVIDER_OLLAMA.to_string(),
-                label: Some("Default embedding (auto)".to_string()),
-                base_url: config.ollama_base_url.clone(),
-                api_key: None,
-                model: config.ollama_embed_model.clone(),
-                dimensions: Some(config.ollama_embed_dimensions),
-                timeout_secs: Some(timeout),
-                max_retries: Some(2),
-                is_default: Some(true),
-                is_active: Some(true),
-            });
-        }
-
-        // Reranker tidak punya fallback environment; hanya dibuat bila
-        // benar-benar dikonfigurasi.
-        if let (Some(base_url), Some(model)) = (&config.reranker_base_url, &config.reranker_model) {
-            if !base_url.trim().is_empty() && !model.trim().is_empty() {
-                configs.push(RagProviderConfigDto {
-                    kind: KIND_RERANKER.to_string(),
-                    provider: PROVIDER_OPENAI_COMPATIBLE.to_string(),
-                    label: Some("Default reranker (auto)".to_string()),
-                    base_url: base_url.trim().to_string(),
-                    api_key: config.reranker_api_key.clone(),
-                    model: model.trim().to_string(),
-                    dimensions: None,
-                    timeout_secs: Some(timeout),
-                    max_retries: Some(2),
-                    is_default: Some(true),
-                    is_active: Some(true),
-                });
-            }
-        }
-
-        configs
-    }
-
-    /// Pastikan tenant punya satu provider default aktif untuk tiap kind yang
-    /// tersedia di environment. Idempotent: config default yang sudah ada tidak
-    /// ditimpa, dan config existing dengan provider/model yang sama dijadikan
-    /// default alih-alih membuat duplikat.
-    pub async fn ensure_tenant_defaults(
-        db: &DatabaseConnection,
-        config: &AppConfig,
-        owner_id: Uuid,
-    ) -> Result<usize, ServiceError> {
-        let mut created = 0usize;
-
-        for dto in Self::default_configs_from_env(config) {
-            if RagProviderRepository::get_default(db, owner_id, &dto.kind)
-                .await?
-                .is_some()
-            {
-                continue;
-            }
-
-            if let Err(err) = Self::validate_dto(&dto) {
-                tracing::warn!(
-                    "[provider] default {} untuk tenant {owner_id} dilewati: {err}",
-                    dto.kind
-                );
-                continue;
-            }
-
-            // Embedding space menyimpan provider/model/dimensi sendiri. Jangan
-            // membuat default yang tidak cocok, karena resolver akan menolak
-            // space lama alih-alih memakai fallback-nya.
-            if dto.kind == KIND_EMBEDDING {
-                let incompatible = RagEmbeddingSpaceRepository::list(db, owner_id)
-                    .await?
-                    .iter()
-                    .any(|space| {
-                        !space.provider.eq_ignore_ascii_case(dto.provider.trim())
-                            || !space.model.eq_ignore_ascii_case(dto.model.trim())
-                            || dto.dimensions.is_some_and(|dim| dim != space.dimensions)
-                    });
-                if incompatible {
-                    tracing::warn!(
-                        "[provider] default embedding tenant {owner_id} dilewati: ada embedding \
-                         space dengan provider/model/dimensi berbeda"
-                    );
-                    continue;
-                }
-            }
-
-            let existing = RagProviderRepository::list_by_kind(db, owner_id, &dto.kind).await?;
-            let matching = existing.iter().find(|item| {
-                item.provider.eq_ignore_ascii_case(dto.provider.trim())
-                    && item.model.eq_ignore_ascii_case(dto.model.trim())
-            });
-
-            if let Some(found) = matching {
-                if found.is_active {
-                    RagProviderRepository::mark_default(db, owner_id, &dto.kind, found.id).await?;
-                    tracing::info!(
-                        "[provider] config {} existing dijadikan default tenant {owner_id}",
-                        dto.kind
-                    );
-                } else {
-                    tracing::warn!(
-                        "[provider] config {} tenant {owner_id} nonaktif; default tidak dibuat",
-                        dto.kind
-                    );
-                }
-                continue;
-            }
-
-            let api_key_encrypted = match dto.api_key.as_deref().map(str::trim) {
-                Some(key) if !key.is_empty() => Some(encrypt_secret(&config.encryption_key, key)?),
-                _ => None,
-            };
-
-            RagProviderRepository::create(
-                db,
-                owner_id,
-                &dto,
-                api_key_encrypted,
-                dto.dimensions,
-                true,
-            )
-            .await?;
-            created += 1;
-        }
-
-        Ok(created)
-    }
-
-    /// Hubungkan embedding space yang belum punya provider config ke config
-    /// tenant dengan provider/model/dimensi identik. Idempotent dan tidak
-    /// mengubah space yang sudah terhubung.
-    pub async fn link_orphan_embedding_spaces(
-        db: &DatabaseConnection,
-        owner_id: Uuid,
-    ) -> Result<usize, ServiceError> {
-        let spaces = RagEmbeddingSpaceRepository::list(db, owner_id).await?;
-        let mut linked = 0usize;
-
-        for space in spaces {
-            if space.provider_config_id.is_some() {
-                continue;
-            }
-            let Some(config) = RagProviderRepository::find_embedding_match(
-                db,
-                owner_id,
-                &space.provider,
-                &space.model,
-                space.dimensions,
-            )
-            .await?
-            else {
-                continue;
-            };
-            RagEmbeddingSpaceRepository::set_provider_config(db, owner_id, space.id, config.id)
-                .await?;
-            linked += 1;
-        }
-
-        Ok(linked)
-    }
-
-    /// Backfill provider default untuk semua tenant aktif saat startup.
-    /// Kegagalan satu tenant tidak menghentikan tenant lain.
-    pub async fn bootstrap_all_tenants(state: &AppState) -> Result<usize, ServiceError> {
-        if !state.config.auto_provider_bootstrap {
-            return Ok(0);
-        }
-
-        let owner_ids = UserRepository::list_tenant_ids(&state.db)
-            .await
-            .map_err(ServiceError::db)?;
-        let mut created = 0usize;
-
-        for owner_id in owner_ids {
-            match Self::ensure_tenant_defaults(&state.db, state.config.as_ref(), owner_id).await {
-                Ok(count) => created += count,
-                Err(err) => {
-                    tracing::warn!("[provider] bootstrap default tenant {owner_id} gagal: {err}")
-                }
-            }
-
-            match Self::link_orphan_embedding_spaces(&state.db, owner_id).await {
-                Ok(0) => {}
-                Ok(linked) => tracing::info!(
-                    "[provider] {linked} embedding space tenant {owner_id} dihubungkan ke provider config"
-                ),
-                Err(err) => {
-                    tracing::warn!("[provider] link embedding space tenant {owner_id} gagal: {err}")
-                }
-            }
-        }
-
-        Ok(created)
-    }
-
-    /// Ambil provider config default untuk kind tertentu, atau fallback dari
-    /// environment (Ollama/OpenAI) bila tenant belum mengonfigurasi apa pun.
-    ///
-    /// Nilai API key dari env dibungkus sebagai config sementara (bukan
-    /// disimpan ke DB).
+    /// API key pada DB dienkripsi dan hanya didekripsi di memori. Bila tenant
+    /// belum memiliki provider config, operasi ditolak dengan pesan eksplisit.
     pub fn effective_config(
         db_config: Option<entity::rag_provider_configs::Model>,
-        kind: &str,
+        _kind: &str,
         config: &Arc<AppConfig>,
     ) -> Result<ResolvedProviderConfig, ServiceError> {
-        if let Some(model) = db_config {
-            let api_key = match model.api_key_encrypted.as_deref() {
-                Some(encrypted) if !encrypted.is_empty() => {
-                    let decrypted =
-                        crate::helpers::crypto::decrypt_secret(&config.encryption_key, encrypted)
-                            .ok_or_else(|| {
+        let Some(model) = db_config else {
+            return Err(ServiceError::Validation(
+                "provider belum dikonfigurasi untuk tenant ini; tambahkan provider di menu Providers"
+                    .to_string(),
+            ));
+        };
+
+        let api_key = match model.api_key_encrypted.as_deref() {
+            Some(encrypted) if !encrypted.is_empty() => {
+                let decrypted =
+                    crate::helpers::crypto::decrypt_secret(&config.encryption_key, encrypted)
+                        .ok_or_else(|| {
                             ServiceError::Provider("gagal mendekripsi API key provider".to_string())
                         })?;
-                    Some(decrypted)
-                }
-                _ => None,
-            };
-
-            return Ok(ResolvedProviderConfig {
-                provider: model.provider,
-                base_url: model.base_url,
-                api_key,
-                model: model.model,
-                dimensions: model.dimensions,
-                timeout_secs: model.timeout_secs.max(1) as u64,
-                max_retries: model.max_retries.max(0) as usize,
-            });
-        }
-
-        // Fallback environment.
-        match kind {
-            KIND_EMBEDDING => {
-                if let Some(api_key) = config.openai_api_key.clone() {
-                    Ok(ResolvedProviderConfig {
-                        provider: PROVIDER_OPENAI_COMPATIBLE.to_string(),
-                        base_url: config.openai_base_url.clone(),
-                        api_key: Some(api_key),
-                        model: config.openai_embed_model.clone(),
-                        dimensions: Some(config.openai_embed_dimensions),
-                        timeout_secs: config.request_timeout_secs,
-                        max_retries: 2,
-                    })
-                } else {
-                    Ok(ResolvedProviderConfig {
-                        provider: PROVIDER_OLLAMA.to_string(),
-                        base_url: config.ollama_base_url.clone(),
-                        api_key: None,
-                        model: config.ollama_embed_model.clone(),
-                        dimensions: Some(config.ollama_embed_dimensions),
-                        timeout_secs: config.request_timeout_secs,
-                        max_retries: 2,
-                    })
-                }
+                Some(decrypted)
             }
-            KIND_LLM => {
-                if let Some(api_key) = config.openai_api_key.clone() {
-                    Ok(ResolvedProviderConfig {
-                        provider: PROVIDER_OPENAI_COMPATIBLE.to_string(),
-                        base_url: config.openai_base_url.clone(),
-                        api_key: Some(api_key),
-                        model: config.openai_llm_model.clone(),
-                        dimensions: None,
-                        timeout_secs: config.request_timeout_secs,
-                        max_retries: 2,
-                    })
-                } else {
-                    Ok(ResolvedProviderConfig {
-                        provider: PROVIDER_OLLAMA.to_string(),
-                        base_url: config.ollama_base_url.clone(),
-                        api_key: None,
-                        model: config.ollama_llm_model.clone(),
-                        dimensions: None,
-                        timeout_secs: config.request_timeout_secs,
-                        max_retries: 2,
-                    })
-                }
-            }
-            KIND_RERANKER => Err(ServiceError::Provider(
-                "provider reranker belum dikonfigurasi".to_string(),
-            )),
-            _ => Err(ServiceError::Validation(format!(
-                "kind provider tidak dikenal: {kind}"
-            ))),
-        }
+            _ => None,
+        };
+
+        Ok(ResolvedProviderConfig {
+            provider: model.provider,
+            base_url: model.base_url,
+            api_key,
+            model: model.model,
+            dimensions: model.dimensions,
+            timeout_secs: model.timeout_secs.max(1) as u64,
+            max_retries: model.max_retries.max(0) as usize,
+        })
     }
 }
 

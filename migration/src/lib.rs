@@ -18,6 +18,7 @@ mod m20261216_000011_create_rag_indexing_jobs;
 mod m20261216_000012_create_rag_usage_logs;
 mod m20261216_000013_create_rag_audit_logs;
 mod m20261216_000014_seed_super_admin;
+mod m20261216_000015_remove_ollama_providers;
 
 pub struct Migrator;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000012_create_rag_usage_logs::Migration),
             Box::new(m20261216_000013_create_rag_audit_logs::Migration),
             Box::new(m20261216_000014_seed_super_admin::Migration),
+            Box::new(m20261216_000015_remove_ollama_providers::Migration),
         ]
     }
 }

@@ -104,8 +104,6 @@ RAG_EMBEDDING_ENABLED=true
 Opsional:
 
 ```dotenv
-OPENAI_API_KEY=sk-...            # bila memakai provider OpenAI-compatible
-RAG_AUTO_PROVIDER_BOOTSTRAP=true # isi provider default otomatis per tenant
 SUPER_ADMIN_EMAIL=admin@trixora.id
 SUPER_ADMIN_PASSWORD=<password kuat, min 12 karakter>
 ```
@@ -114,6 +112,9 @@ Catatan:
 - Jangan pernah commit `.env.production` (sudah masuk `.gitignore`).
 - `APP_ENCRYPTION_KEY` mengenkripsi API key provider. Simpan di password
   manager; bila hilang, semua API key tersimpan tidak dapat didekripsi.
+- Provider AI (`llm`/`embedding`/`reranker`, hanya `openai_compatible`)
+  dikonfigurasi masing-masing tenant lewat `/api/web/rag/providers`; tidak ada
+  provider default dari environment dan tidak ada dukungan Ollama.
 - File ini di-`source` oleh skrip deploy (POSIX shell), jadi **nilai yang
   mengandung spasi harus diberi tanda kutip**, mis. `SUPER_ADMIN_NAME="Super Admin"`.
 - `APP_ENV`, `APP_HOST`, `APP_PORT`, `DATABASE_URL`, dan `STORAGE_DIR` sudah

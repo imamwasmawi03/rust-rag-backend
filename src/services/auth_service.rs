@@ -11,7 +11,6 @@ use crate::middlewares::jwt;
 use crate::middlewares::role::ROLE_OWNER;
 use crate::repositories::user_repository::UserRepository;
 use crate::services::error::ServiceError;
-use crate::services::rag_provider_service::RagProviderService;
 
 pub struct AuthService;
 
@@ -49,23 +48,6 @@ impl AuthService {
                         ServiceError::db(err)
                     }
                 })?;
-
-        // Best-effort: tenant baru langsung punya provider sendiri. Bila gagal,
-        // registrasi tetap berhasil dan fallback environment masih dipakai;
-        // backfill startup akan mencoba lagi.
-        if config.auto_provider_bootstrap {
-            match RagProviderService::ensure_tenant_defaults(db, config, user.id).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(
-                    "[auth] {count} provider default dibuat untuk tenant {}",
-                    user.id
-                ),
-                Err(err) => tracing::error!(
-                    "[auth] gagal membuat provider default tenant {}: {err}",
-                    user.id
-                ),
-            }
-        }
 
         let token = jwt::encode_access_token(
             &config.jwt_secret,

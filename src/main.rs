@@ -11,7 +11,6 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 use rag_api::config::app_config::AppConfig;
 use rag_api::dtos::dto_app_state::AppState;
 use rag_api::routes::app::build_app;
-use rag_api::services::rag_provider_service::RagProviderService;
 
 #[tokio::main]
 async fn main() {
@@ -61,16 +60,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let state = AppState::new(db, Arc::new(config.clone()));
-
-    // Backfill provider default per tenant (idempotent). Menangani tenant yang
-    // dibuat sebelum fitur bootstrap ada, termasuk SUPER_ADMIN hasil migrasi.
-    if config.auto_provider_bootstrap {
-        match RagProviderService::bootstrap_all_tenants(&state).await {
-            Ok(0) => {}
-            Ok(count) => tracing::info!("[startup] {count} provider default tenant dibuat"),
-            Err(err) => tracing::warn!("[startup] bootstrap provider default gagal: {err}"),
-        }
-    }
 
     // Worker indexing berjalan sebagai task latar belakang; handler HTTP
     // tidak pernah menunggu ekstraksi/embedding.

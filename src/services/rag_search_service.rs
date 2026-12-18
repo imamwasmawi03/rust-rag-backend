@@ -225,11 +225,10 @@ impl RagSearchService {
         );
 
         // ---- Optional rerank ----
+        // Pemicu hanya flag request; `rerank()` yang menentukan sumber config
+        // (provider reranker tenant, lalu env `RERANKER_*` opt-in bila non-kosong).
         let mut ordered = fused;
-        if dto.rerank.unwrap_or(false)
-            && state.config.reranker_base_url.is_some()
-            && ordered.len() > 1
-        {
+        if dto.rerank.unwrap_or(false) && ordered.len() > 1 {
             match Self::rerank(state, owner_id, query, &mut ordered).await {
                 Ok(true) => {
                     tracing::info!(
@@ -407,19 +406,15 @@ impl RagSearchService {
     }
 
     /// Terapkan reranker opsional. Mengembalikan `Ok(true)` bila urutan
-    /// diubah, `Ok(false)` bila reranker tidak dikonfigurasi.
+    /// diubah, `Ok(false)` bila reranker tidak dikonfigurasi. Provider
+    /// reranker diutamakan dari konfigurasi tenant; `RERANKER_*` env tetap
+    /// fallback opt-in eksplisit untuk deployment lama.
     async fn rerank(
         state: &AppState,
         owner_id: Uuid,
         query: &str,
         candidates: &mut Vec<FusedCandidate>,
     ) -> Result<bool, ServiceError> {
-        let (Some(base_url), Some(model)) = (
-            state.config.reranker_base_url.clone(),
-            state.config.reranker_model.clone(),
-        ) else {
-            return Ok(false);
-        };
         // Konfigurasi reranker dari DB tenant bila ada & default; selain itu
         // pakai environment (opt-in eksplisit).
         let db_config =
@@ -427,11 +422,20 @@ impl RagSearchService {
         let resolved = if let Some(config) = db_config {
             RagProviderService::effective_config(Some(config), KIND_RERANKER, &state.config)?
         } else {
+            let (Some(base_url), Some(model)) = (
+                state.config.reranker_base_url.clone(),
+                state.config.reranker_model.clone(),
+            ) else {
+                return Ok(false);
+            };
+            if base_url.trim().is_empty() || model.trim().is_empty() {
+                return Ok(false);
+            }
             crate::services::rag_provider_service::ResolvedProviderConfig {
                 provider: "openai_compatible".to_string(),
-                base_url: base_url.clone(),
+                base_url,
                 api_key: state.config.reranker_api_key.clone(),
-                model: model.clone(),
+                model,
                 dimensions: None,
                 timeout_secs: state.config.request_timeout_secs,
                 max_retries: 1,

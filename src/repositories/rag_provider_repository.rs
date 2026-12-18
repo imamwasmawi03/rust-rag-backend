@@ -14,7 +14,6 @@ pub const KIND_LLM: &str = "llm";
 pub const KIND_EMBEDDING: &str = "embedding";
 pub const KIND_RERANKER: &str = "reranker";
 
-pub const PROVIDER_OLLAMA: &str = "ollama";
 pub const PROVIDER_OPENAI_COMPATIBLE: &str = "openai_compatible";
 
 pub struct RagProviderRepository;
@@ -95,6 +94,7 @@ impl RagProviderRepository {
             .filter(rag_provider_configs::Column::Kind.eq(kind))
             .filter(rag_provider_configs::Column::IsDefault.eq(true))
             .filter(rag_provider_configs::Column::IsActive.eq(true))
+            .order_by_asc(rag_provider_configs::Column::CreatedAt)
             .one(db)
             .await
             .map_err(ServiceError::db)

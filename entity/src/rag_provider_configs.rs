@@ -10,7 +10,7 @@ pub struct Model {
     pub owner_id: Uuid,
     /// llm | embedding | reranker
     pub kind: String,
-    /// ollama | openai_compatible
+    /// openai_compatible
     pub provider: String,
     pub label: Option<String>,
     #[sea_orm(column_type = "Text")]

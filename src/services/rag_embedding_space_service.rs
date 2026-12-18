@@ -39,9 +39,9 @@ impl RagEmbeddingSpaceService {
         }
 
         let provider = dto.provider.trim().to_ascii_lowercase();
-        if !matches!(provider.as_str(), "ollama" | "openai_compatible") {
+        if provider != "openai_compatible" {
             return Err(ServiceError::Validation(
-                "provider harus ollama atau openai_compatible".to_string(),
+                "provider harus openai_compatible".to_string(),
             ));
         }
 
@@ -86,8 +86,7 @@ impl RagEmbeddingSpaceService {
         }
 
         // Bila tidak dipilih, hubungkan otomatis ke provider config embedding
-        // yang identitasnya sama supaya space tidak jatuh ke fallback
-        // environment yang provider/model-nya berbeda.
+        // yang identitasnya sama agar space tidak terlepas dari provider tenant.
         let mut dto = dto.clone();
         if dto.provider_config_id.is_none() {
             if let Some(config) = RagProviderRepository::find_embedding_match(
@@ -125,7 +124,7 @@ impl RagEmbeddingSpaceService {
     }
 
     /// Ambil embedding space default tenant untuk dimensi/model tertentu,
-    /// atau buat dari konfigurasi environment bila belum ada.
+    /// atau buat baru dari konfigurasi provider embedding milik tenant.
     pub async fn resolve_default_space(
         state: &AppState,
         owner_id: Uuid,
@@ -156,8 +155,8 @@ impl RagEmbeddingSpaceService {
         RagEmbeddingSpaceRepository::create(&state.db, owner_id, &dto).await
     }
 
-    /// Konfigurasi embedding efektif untuk tenant (dari provider default atau
-    /// environment) lalu resolve embedding space-nya.
+    /// Konfigurasi embedding efektif untuk tenant (dari provider default
+    /// tenant) lalu resolve embedding space-nya. Tidak ada fallback environment.
     pub async fn resolve_from_config(
         state: &AppState,
         owner_id: Uuid,
@@ -194,7 +193,8 @@ impl RagEmbeddingSpaceService {
 
     /// Resolve embedding space + provider config untuk collection tertentu.
     /// Collection menyimpan `embedding_space_id` sehingga model embedding yang
-    /// dipakai tidak pernah berubah diam-diam.
+    /// dipakai tidak pernah berubah diam-diam. Provider selalu milik tenant;
+    /// tidak ada fallback ke environment.
     pub async fn resolve_for_space(
         state: &AppState,
         owner_id: Uuid,
@@ -228,36 +228,29 @@ impl RagEmbeddingSpaceService {
             }
         };
 
-        let resolved = match db_config {
-            Some(config) => {
-                // Pastikan model provider cocok dengan space; jangan pernah
-                // memakai model embedding lain terhadap index yang sama.
-                if !config.model.eq_ignore_ascii_case(&space.model) {
-                    return Err(ServiceError::Provider(format!(
-                        "model provider embedding ({}) tidak cocok dengan embedding space ({})",
-                        config.model, space.model
-                    )));
-                }
-                RagProviderService::effective_config(Some(config), KIND_EMBEDDING, &state.config)?
-            }
-            None => crate::services::rag_provider_service::ResolvedProviderConfig {
-                provider: space.provider.clone(),
-                base_url: if space.provider == "openai_compatible" {
-                    state.config.openai_base_url.clone()
-                } else {
-                    state.config.ollama_base_url.clone()
-                },
-                api_key: if space.provider == "openai_compatible" {
-                    state.config.openai_api_key.clone()
-                } else {
-                    None
-                },
-                model: space.model.clone(),
-                dimensions: Some(space.dimensions),
-                timeout_secs: state.config.request_timeout_secs,
-                max_retries: 2,
-            },
+        let Some(config) = db_config else {
+            return Err(ServiceError::Validation(format!(
+                "provider embedding belum dikonfigurasi untuk tenant ini; buat provider config \
+                 embedding {}/{} dengan dimensi {} lalu hubungkan ke embedding space",
+                space.provider, space.model, space.dimensions
+            )));
         };
+
+        // Pastikan model/provider/dimensi cocok dengan space; jangan pernah
+        // memakai model embedding lain terhadap index yang sama.
+        if !config.model.eq_ignore_ascii_case(&space.model) {
+            return Err(ServiceError::Provider(format!(
+                "model provider embedding ({}) tidak cocok dengan embedding space ({})",
+                config.model, space.model
+            )));
+        }
+        if !config.provider.eq_ignore_ascii_case(&space.provider) {
+            return Err(ServiceError::Provider(
+                "provider embedding space tidak cocok dengan provider config".to_string(),
+            ));
+        }
+        let resolved =
+            RagProviderService::effective_config(Some(config), KIND_EMBEDDING, &state.config)?;
 
         if resolved.provider != space.provider || !resolved.model.eq_ignore_ascii_case(&space.model)
         {

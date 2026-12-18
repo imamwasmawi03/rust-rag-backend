@@ -1,6 +1,6 @@
 //! Layer provider AI (LLM, embedding, reranker).
 //!
-//! Semua akses jaringan ke Ollama / OpenAI-compatible berada di modul ini;
+//! Semua akses jaringan ke provider OpenAI-compatible berada di modul ini;
 //! service layer hanya berbicara lewat trait. API key hanya hidup di memori
 //! dalam `ResolvedProviderConfig` dan tidak pernah dicetak/di-serialisasi.
 
@@ -8,7 +8,6 @@ pub mod embedding;
 pub mod error;
 pub mod http;
 pub mod llm;
-pub mod ollama;
 pub mod openai;
 pub mod rerank;
 

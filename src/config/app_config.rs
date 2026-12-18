@@ -49,28 +49,14 @@ pub struct AppConfig {
 
     pub request_timeout_secs: u64,
 
-    pub ollama_base_url: String,
-    pub ollama_embed_model: String,
-    pub ollama_llm_model: String,
-    pub ollama_embed_dimensions: i32,
-
-    pub openai_base_url: String,
-    pub openai_api_key: Option<String>,
-    pub openai_embed_model: String,
-    pub openai_llm_model: String,
-    pub openai_embed_dimensions: i32,
-
     /// Provider fallback eksplisit (opt-in). Hanya dipakai bila provider
     /// utama gagal dengan error sementara. Untuk embedding, fallback hanya
     /// terjadi bila model + dimensi + provider identik sehingga tidak pernah
     /// mencampur vektor dari ruang embedding berbeda.
     pub provider_fallback_enabled: bool,
-    /// ollama | openai_compatible — fallback LLM.
+    /// openai_compatible — fallback LLM.
     pub llm_fallback_provider: Option<String>,
     pub llm_fallback_model: Option<String>,
-    /// Buat provider config default per tenant dari environment saat
-    /// registrasi (dan backfill tenant lama saat startup). Idempotent.
-    pub auto_provider_bootstrap: bool,
     /// Reranker OpenAI-compatible (opsional). Bila kosong, rerank dinonaktifkan.
     pub reranker_base_url: Option<String>,
     pub reranker_api_key: Option<String>,
@@ -155,20 +141,10 @@ impl AppConfig {
             rag_embedding_enabled: env_bool("RAG_EMBEDDING_ENABLED", false),
             embedding_batch_size: env_parse("EMBEDDING_BATCH_SIZE", 32_usize).clamp(1, 256),
             request_timeout_secs: env_parse("REQUEST_TIMEOUT_SECS", 120_u64).max(5),
-            ollama_base_url: env_or("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-            ollama_embed_model: env_or("OLLAMA_EMBED_MODEL", "nomic-embed-text"),
-            ollama_llm_model: env_or("OLLAMA_LLM_MODEL", "llama3.1"),
-            ollama_embed_dimensions: env_parse("OLLAMA_EMBED_DIMENSIONS", 768_i32),
-            openai_base_url: env_or("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-            openai_api_key: env_opt("OPENAI_API_KEY"),
-            openai_embed_model: env_or("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
-            openai_llm_model: env_or("OPENAI_LLM_MODEL", "gpt-4o-mini"),
-            openai_embed_dimensions: env_parse("OPENAI_EMBED_DIMENSIONS", 1536_i32),
             provider_fallback_enabled: env_bool("RAG_PROVIDER_FALLBACK_ENABLED", false),
             llm_fallback_provider: env_opt("RAG_LLM_FALLBACK_PROVIDER")
                 .map(|value| value.to_ascii_lowercase()),
             llm_fallback_model: env_opt("RAG_LLM_FALLBACK_MODEL"),
-            auto_provider_bootstrap: env_bool("RAG_AUTO_PROVIDER_BOOTSTRAP", true),
             reranker_base_url: env_opt("RERANKER_BASE_URL"),
             reranker_api_key: env_opt("RERANKER_API_KEY"),
             reranker_model: env_opt("RERANKER_MODEL"),

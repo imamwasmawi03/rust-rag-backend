@@ -1,7 +1,7 @@
 //! Konstruksi provider dari konfigurasi yang sudah di-resolve (`RagProviderService`).
 //!
-//! Modul ini satu-satunya tempat yang memetakan nama provider (ollama /
-//! openai_compatible) ke implementasi trait. Service layer tidak pernah
+//! Modul ini satu-satunya tempat yang memetakan nama provider
+//! (`openai_compatible`) ke implementasi trait. Service layer tidak pernah
 //! menyentuh reqwest atau format wire provider.
 
 use std::sync::Arc;
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use crate::providers::error::ProviderError;
 use crate::providers::http::HttpProviderConfig;
 use crate::providers::llm::{EmbeddingProvider, LlmProvider, RerankerProvider};
-use crate::providers::ollama::OllamaProvider;
 use crate::providers::openai::OpenAiCompatibleProvider;
 use crate::providers::rerank::OpenAiCompatibleReranker;
 use crate::services::rag_provider_service::ResolvedProviderConfig;
@@ -36,12 +35,6 @@ pub fn build_llm(
     let config = transport(resolved);
     config.validate()?;
     match resolved.provider.to_ascii_lowercase().as_str() {
-        "ollama" => Ok(Arc::new(OllamaProvider {
-            config,
-            client,
-            model: resolved.model.clone(),
-            dimensions: 0,
-        })),
         "openai_compatible" => Ok(Arc::new(OpenAiCompatibleProvider {
             config,
             client,
@@ -65,12 +58,6 @@ pub fn build_embedding(
         ));
     }
     match resolved.provider.to_ascii_lowercase().as_str() {
-        "ollama" => Ok(Arc::new(OllamaProvider {
-            config,
-            client,
-            model: resolved.model.clone(),
-            dimensions,
-        })),
         "openai_compatible" => Ok(Arc::new(OpenAiCompatibleProvider {
             config,
             client,
@@ -116,18 +103,15 @@ mod tests {
     #[test]
     fn builders_select_expected_provider() {
         let client = reqwest::Client::new();
-        let llm = build_llm(&resolved("ollama"), client.clone()).unwrap();
-        assert_eq!(llm.provider_name(), "ollama");
         let llm = build_llm(&resolved("openai_compatible"), client.clone()).unwrap();
         assert_eq!(llm.provider_name(), "openai_compatible");
 
-        let embed = build_embedding(&resolved("ollama"), 768, client.clone()).unwrap();
+        let embed = build_embedding(&resolved("openai_compatible"), 768, client.clone()).unwrap();
         assert_eq!(embed.dimensions(), 768);
-        assert!(build_embedding(&resolved("ollama"), 0, client.clone()).is_err());
+        assert!(build_embedding(&resolved("openai_compatible"), 0, client.clone()).is_err());
 
         let rerank = build_reranker(&resolved("openai_compatible"), client.clone()).unwrap();
         assert_eq!(rerank.provider_name(), "openai_compatible");
-        assert!(build_reranker(&resolved("ollama"), client).is_err());
 
         assert!(build_llm(&resolved("unknown"), reqwest::Client::new()).is_err());
     }

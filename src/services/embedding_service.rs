@@ -1,6 +1,6 @@
 //! Embedding service: menghasilkan vektor untuk teks/chunk melalui provider
-//! yang dikonfigurasi tenant (atau fallback environment) lalu menyimpannya ke
-//! tabel pgvector yang sesuai dimensi embedding space.
+//! yang dikonfigurasi tenant lalu menyimpannya ke tabel pgvector yang sesuai
+//! dimensi embedding space.
 //!
 //! Aturan penting:
 //! - Dimensi provider wajib sama dengan dimensi embedding space / tabel
@@ -156,8 +156,16 @@ impl EmbeddingService {
             }
         };
 
+        let Some(db_config) = db_config else {
+            return Err(ServiceError::Validation(format!(
+                "provider embedding belum dikonfigurasi untuk tenant ini; buat provider config \
+                 embedding {}/{} dengan dimensi {} lalu hubungkan ke embedding space",
+                space.provider, space.model, space.dimensions
+            )));
+        };
+
         let resolved =
-            RagProviderService::effective_config(db_config, KIND_EMBEDDING, &state.config)
+            RagProviderService::effective_config(Some(db_config), KIND_EMBEDDING, &state.config)
                 .map_err(|err| ServiceError::Embedding(err.to_string()))?;
         if !resolved.model.eq_ignore_ascii_case(&space.model)
             || !resolved.provider.eq_ignore_ascii_case(&space.provider)
@@ -298,8 +306,9 @@ mod tests {
     fn dimensions_and_vector_len_validation() {
         assert!(EmbeddingService::validate_dimensions(768).is_ok());
         assert!(EmbeddingService::validate_dimensions(2048).is_err());
-        assert!(EmbeddingService::validate_vector_len(768, 768, "ollama", "m").is_ok());
-        let err = EmbeddingService::validate_vector_len(384, 768, "ollama", "m").unwrap_err();
+        assert!(EmbeddingService::validate_vector_len(768, 768, "openai_compatible", "m").is_ok());
+        let err =
+            EmbeddingService::validate_vector_len(384, 768, "openai_compatible", "m").unwrap_err();
         assert!(matches!(err, ServiceError::Embedding(_)));
         assert!(format!("{err}").contains("384"));
     }
@@ -307,15 +316,23 @@ mod tests {
     #[test]
     fn provider_error_mapping() {
         assert!(matches!(
-            map_provider_error(ProviderError::Config("x".into()), "ollama", "m"),
+            map_provider_error(ProviderError::Config("x".into()), "openai_compatible", "m"),
             ServiceError::Validation(_)
         ));
         assert!(matches!(
-            map_provider_error(ProviderError::Unavailable("x".into()), "ollama", "m"),
+            map_provider_error(
+                ProviderError::Unavailable("x".into()),
+                "openai_compatible",
+                "m"
+            ),
             ServiceError::Embedding(_)
         ));
         assert!(matches!(
-            map_provider_error(ProviderError::ModelMismatch("x".into()), "ollama", "m"),
+            map_provider_error(
+                ProviderError::ModelMismatch("x".into()),
+                "openai_compatible",
+                "m"
+            ),
             ServiceError::Validation(_)
         ));
     }

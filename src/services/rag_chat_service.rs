@@ -9,8 +9,8 @@
 //!    `rag::prompt_builder`). Konteks kosong → tolak menjawab tanpa memanggil
 //!    LLM (mencegah halusinasi), jawaban & sitasi tetap dipersist.
 //! 4. Resolve provider LLM: `conversation.llm_provider_config_id` →
-//!    `collection.llm_provider_config_id` → default LLM tenant → env
-//!    (`OLLAMA_BASE_URL` / `OPENAI_API_KEY`), lewat `RagProviderService`.
+//!    `collection.llm_provider_config_id` → default LLM tenant, lewat
+//!    `RagProviderService`.
 //! 5. `generate` (non-stream) atau `generate_stream` (SSE).
 //! 6. Persist pesan user + assistant (+ sitasi) dan usage log (`chat`),
 //!    termasuk usage saat streaming selesai.
@@ -328,7 +328,8 @@ impl RagChatService {
     }
 
     /// Resolve provider LLM sesuai urutan: conversation → collection →
-    /// default tenant → env. Semua lewat konten konfigurasi tenant sendiri.
+    /// default tenant. Semua lewat konfigurasi provider milik tenant sendiri;
+    /// tidak ada fallback ke environment.
     #[allow(clippy::too_many_arguments)]
     async fn resolve_llm(
         state: &AppState,
@@ -374,7 +375,13 @@ impl RagChatService {
             db_config = RagProviderRepository::get_default(&state.db, owner_id, KIND_LLM).await?;
         }
         let resolved: ResolvedProviderConfig =
-            RagProviderService::effective_config(db_config, KIND_LLM, &state.config)?;
+            match RagProviderService::effective_config(db_config, KIND_LLM, &state.config) {
+                Ok(resolved) => resolved,
+                Err(ServiceError::Validation(message)) => {
+                    return Err(ServiceError::Validation(message))
+                }
+                Err(err) => return Err(err),
+            };
         let llm = build_llm(&resolved, state.http.clone())
             .map_err(|err| map_llm_error(err, &resolved.provider, &resolved.model))?;
         let _ = dto;

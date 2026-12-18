@@ -145,18 +145,18 @@ mod tests {
     #[test]
     fn endpoint_joins_without_double_slash() {
         let config = HttpProviderConfig {
-            base_url: "http://127.0.0.1:11434/".to_string(),
+            base_url: "https://api.openai.com/v1/".to_string(),
             api_key: None,
             timeout: Duration::from_secs(5),
             max_retries: 0,
         };
         assert_eq!(
-            config.endpoint("/api/chat"),
-            "http://127.0.0.1:11434/api/chat"
+            config.endpoint("/chat/completions"),
+            "https://api.openai.com/v1/chat/completions"
         );
         assert_eq!(
-            config.endpoint("api/tags"),
-            "http://127.0.0.1:11434/api/tags"
+            config.endpoint("embeddings"),
+            "https://api.openai.com/v1/embeddings"
         );
     }
 

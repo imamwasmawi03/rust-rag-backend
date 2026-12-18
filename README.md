@@ -8,7 +8,7 @@ Aplikasi ini menyediakan seluruh kebutuhan pipeline RAG dalam satu service:
 - Ekstraksi teks, chunking, embedding, dan penyimpanan vektor di pgvector
 - Pencarian **semantic**, **keyword (full-text search)**, dan **hybrid (RRF)**
 - Chat RAG dengan sitasi, riwayat percakapan, dan streaming SSE
-- Manajemen provider AI (Ollama / OpenAI-compatible) dengan API key terenkripsi
+- Manajemen provider AI (OpenAI-compatible, milik masing-masing tenant) dengan API key terenkripsi
 - Background worker untuk indexing dokumen
 - Pencatatan usage dan audit log
 - Autentikasi JWT dan isolasi data per tenant
@@ -59,7 +59,7 @@ Aplikasi ini menyediakan seluruh kebutuhan pipeline RAG dalam satu service:
 | Ingest URL | Mengambil halaman web dengan proteksi SSRF (DNS pinning, blokir IP privat/loopback, redirect terbatas). |
 | Ekstraksi teks | PDF per halaman, DOCX, HTML, CSV, JSON, Markdown, dan teks biasa. Dijalankan di `spawn_blocking`. |
 | Chunking | Strategi `fixed`, `paragraph`, dan `recursive` dengan ukuran/overlap berbasis perkiraan token. |
-| Embedding | Provider Ollama atau OpenAI-compatible. Dimensi 384/768/1024/1536 dengan tabel vektor terpisah per dimensi. |
+| Embedding | Provider OpenAI-compatible milik tenant. Dimensi 384/768/1024/1536 dengan tabel vektor terpisah per dimensi. |
 | Semantic search | Cosine similarity melalui index HNSW pgvector. |
 | Keyword search | PostgreSQL Full Text Search (`tsvector` + GIN) dengan konfigurasi `simple`. |
 | Hybrid search | Reciprocal Rank Fusion (RRF, `k = 60`) antara semantic dan keyword. |
@@ -132,7 +132,7 @@ PostgreSQL + pgvector
 
 Layer pendukung:
 
-- `src/providers` — semua akses jaringan ke Ollama / OpenAI-compatible.
+- `src/providers` — semua akses jaringan ke provider OpenAI-compatible.
 - `src/rag` — penyusunan konteks dan prompt yang aman dari prompt injection.
 - `src/middlewares` — JWT, role guard, rate limit, format error.
 - `src/helpers` — enkripsi, password, CORS, security headers.
@@ -175,7 +175,7 @@ Prinsip penting:
 │   ├── dtos/                    # Request/response schema
 │   ├── handlers/                # HTTP handler
 │   ├── middlewares/             # JWT, role guard, rate limit, API error
-│   ├── providers/               # Ollama, OpenAI-compatible, reranker
+│   ├── providers/               # OpenAI-compatible, reranker
 │   ├── rag/                     # Context builder & prompt builder
 │   ├── repositories/            # Akses database
 │   ├── routes/                  # Definisi route
@@ -191,7 +191,7 @@ Prinsip penting:
 - **Rust** stable (disarankan versi terbaru; proyek memakai edition 2021)
 - **PostgreSQL 17** dengan ekstensi **pgvector**
 - **Docker** dan **Docker Compose** (opsional, disarankan untuk development)
-- **Ollama** lokal atau API **OpenAI-compatible** untuk LLM/embedding
+- **OpenAI-compatible** untuk LLM/embedding (dikonfigurasi masing-masing tenant)
 - (Opsional) **Redis 7** — hanya jika ingin cache terdistribusi; tidak wajib untuk CRUD, retrieval, chat, atau worker
 
 ---
@@ -269,22 +269,17 @@ cp .env.example .env
 | Variable | Default | Keterangan |
 |---|---|---|
 | `REQUEST_TIMEOUT_SECS` | `120` | Timeout default request ke provider. |
-| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Base URL Ollama. |
-| `OLLAMA_LLM_MODEL` | `llama3.1` | Model LLM default Ollama. |
-| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Model embedding default Ollama. |
-| `OLLAMA_EMBED_DIMENSIONS` | `768` | Dimensi embedding Ollama. |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Base URL OpenAI-compatible. |
-| `OPENAI_API_KEY` | kosong | API key OpenAI-compatible. |
-| `OPENAI_LLM_MODEL` | `gpt-4o-mini` | Model LLM default. |
-| `OPENAI_EMBED_MODEL` | `text-embedding-3-small` | Model embedding default. |
-| `OPENAI_EMBED_DIMENSIONS` | `1536` | Dimensi embedding OpenAI. |
 | `RERANKER_BASE_URL` | kosong | Base URL reranker (opsional). |
 | `RERANKER_API_KEY` | kosong | API key reranker. |
 | `RERANKER_MODEL` | kosong | Model reranker. |
-| `RAG_AUTO_PROVIDER_BOOTSTRAP` | `true` | Membuat provider default per tenant dari environment. |
 | `RAG_PROVIDER_FALLBACK_ENABLED` | `false` | Fallback provider eksplisit (opsional). |
-| `RAG_LLM_FALLBACK_PROVIDER` | kosong | Provider fallback LLM. |
+| `RAG_LLM_FALLBACK_PROVIDER` | kosong | Provider fallback LLM (`openai_compatible`). |
 | `RAG_LLM_FALLBACK_MODEL` | kosong | Model fallback LLM. |
+
+> Provider AI (LLM, embedding, reranker) **selalu milik masing-masing tenant**
+> dan dikelola lewat `/api/web/rag/providers`. Tidak ada provider default dari
+> environment dan tidak ada fallback ke Ollama. Tenant tanpa provider config
+> akan mendapat error eksplisit saat mencoba chat/embedding.
 
 ### 6.8 Default RAG
 
@@ -926,7 +921,7 @@ Response `200`:
       "excerpt": "Retur dapat dilakukan maksimal 30 hari setelah pembelian..."
     }
   ],
-  "model": "llama3.1",
+  "model": "gpt-4o-mini",
   "prompt_tokens": 1200,
   "completion_tokens": 80
 }
@@ -954,7 +949,7 @@ Contoh event:
 
 ```text
 event: citations
-data: {"conversation_id":"...","citations":[...],"model":"llama3.1","retrieval_mode":"hybrid"}
+data: {"conversation_id":"...","citations":[...],"model":"gpt-4o-mini","retrieval_mode":"hybrid"}
 
 event: delta
 data: {"delta":"Barang dapat "}
@@ -1001,12 +996,12 @@ Request:
 ```json
 {
   "kind": "embedding",
-  "provider": "ollama",
-  "label": "Embedding lokal",
-  "base_url": "http://127.0.0.1:11434",
-  "api_key": null,
-  "model": "nomic-embed-text",
-  "dimensions": 768,
+  "provider": "openai_compatible",
+  "label": "Embedding OpenAI-compatible",
+  "base_url": "https://api.openai.com/v1",
+  "api_key": "sk-...",
+  "model": "text-embedding-3-small",
+  "dimensions": 1536,
   "timeout_secs": 60,
   "max_retries": 2,
   "is_default": true,
@@ -1019,7 +1014,7 @@ Aturan:
 | Field | Aturan |
 |---|---|
 | `kind` | `llm`, `embedding`, atau `reranker`. |
-| `provider` | `ollama` atau `openai_compatible`. |
+| `provider` | Hanya `openai_compatible`. |
 | `base_url` | Wajib diawali `http://` atau `https://`, maksimum 500 karakter. |
 | `api_key` | Opsional; 8–4096 karakter; disimpan terenkripsi. |
 | `model` | Wajib, 1–150 karakter. |
@@ -1055,9 +1050,9 @@ Menguji seluruh provider config tenant dan mengembalikan status masing-masing.
 
 ```json
 {
-  "provider": "ollama",
-  "model": "nomic-embed-text",
-  "dimensions": 768,
+  "provider": "openai_compatible",
+  "model": "text-embedding-3-small",
+  "dimensions": 1536,
   "distance_metric": "cosine",
   "version": "v1",
   "provider_config_id": null,
@@ -1067,7 +1062,7 @@ Menguji seluruh provider config tenant dan mengembalikan status masing-masing.
 
 Aturan:
 
-- `provider`: `ollama` atau `openai_compatible`.
+- `provider`: hanya `openai_compatible`.
 - `dimensions`: harus **384, 768, 1024, atau 1536**.
 - `distance_metric`: `cosine`, `l2`, atau `inner_product` (default `cosine`).
 - `version`: default `v1`.
@@ -1444,9 +1439,8 @@ Catat usage
 1. `conversation.llm_provider_config_id`
 2. `collection.llm_provider_config_id`
 3. Provider LLM default tenant (`is_default = true`)
-4. Fallback environment (`OPENAI_API_KEY` → OpenAI-compatible, jika tidak ada → Ollama)
 
-Jika provider yang dirujuk tidak aktif, bukan berjenis `llm`, atau bukan milik tenant, request ditolak.
+Tidak ada fallback ke environment: bila tenant belum memiliki provider LLM aktif, request ditolak dengan pesan agar tenant menambahkan provider. Jika provider yang dirujuk tidak aktif, bukan berjenis `llm`, atau bukan milik tenant, request juga ditolak.
 
 ### 16.3 Keamanan Prompt
 
@@ -1507,25 +1501,22 @@ Catatan:
 
 | `provider` | Endpoint yang dipakai |
 |---|---|
-| `ollama` | `/api/chat`, `/api/embed`, `/api/tags` |
 | `openai_compatible` | `/chat/completions`, `/embeddings`, `/v1/rerank` (reranker) |
 
 Base URL harus diawali `http://` atau `https://`.
 
-### 17.3 Bootstrap Provider Default
+### 17.3 Provider Milik Tenant
 
-Jika `RAG_AUTO_PROVIDER_BOOTSTRAP=true` (default):
+Tidak ada bootstrap provider default dari environment dan tidak ada provider
+global. Setiap tenant mengelola provider sendiri melalui `POST /api/web/rag/providers`:
 
-- Saat registrasi, tenant baru otomatis mendapat provider default.
-- Saat startup, tenant lama di-backfill secara idempotent.
-- Config default yang sudah ada tidak ditimpa.
-- API key dari environment disalin **terenkripsi** ke baris milik tenant. Perubahan environment berikutnya tidak memengaruhi tenant yang sudah terbentuk.
-
-Urutan pemilihan default:
-
-1. Jika `OPENAI_API_KEY` diisi → provider `openai_compatible` untuk LLM dan embedding.
-2. Jika tidak → provider `ollama` untuk LLM dan embedding.
-3. Reranker hanya dibuat jika `RERANKER_BASE_URL` dan `RERANKER_MODEL` diisi.
+- Tenant baru mulai dengan daftar provider kosong.
+- Provider LLM/embedding wajib aktif dan berjenis benar sebelum chat/embedding.
+- API key disimpan terenkripsi (AES-256-GCM) dan hanya didekripsi di memori.
+- Jika tenant belum mengonfigurasi provider, request ditolak dengan pesan
+  eksplisit untuk menambahkan provider di menu Providers.
+- Migration `m20261216_000015_remove_ollama_providers` membersihkan sisa baris
+  provider/embedding space/collection/chunk `ollama` pada database lama.
 
 ### 17.4 Enkripsi API Key
 
@@ -1815,7 +1806,7 @@ cargo test --test test -- --nocapture
 
 Cakupan test antara lain:
 
-- Parsing response Ollama dan OpenAI-compatible.
+- Parsing response OpenAI-compatible.
 - Streaming NDJSON/SSE.
 - Embedding batch dan dimensi tidak cocok.
 - Error provider tidak membocorkan secret.

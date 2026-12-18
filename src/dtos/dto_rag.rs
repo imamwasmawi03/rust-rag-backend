@@ -444,7 +444,7 @@ pub struct RagProviderConfigDto {
     #[validate(length(min = 2, max = 20))]
     pub kind: String,
 
-    /// ollama | openai_compatible
+    /// openai_compatible
     #[validate(length(min = 2, max = 40))]
     pub provider: String,
 
@@ -454,8 +454,8 @@ pub struct RagProviderConfigDto {
     #[validate(url(message = "base_url tidak valid"), length(max = 500))]
     pub base_url: String,
 
-    /// API key (opsional untuk Ollama). Disimpan terenkripsi, tidak pernah
-    /// dikembalikan ke client.
+    /// API key (opsional untuk gateway yang tidak memerlukan auth). Disimpan
+    /// terenkripsi, tidak pernah dikembalikan ke client.
     #[serde(default)]
     pub api_key: Option<String>,
 
