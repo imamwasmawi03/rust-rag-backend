@@ -100,7 +100,7 @@ Workspace Cargo terdiri dari tiga crate:
 - `entity` — model SeaORM
 - `migration` — migrasi database dan binary `migrate`
 
---- 
+---   
 
 ## 3. Arsitektur  
    
